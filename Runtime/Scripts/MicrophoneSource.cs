@@ -2,6 +2,7 @@ using System;
 using System.Collections;
 using UnityEngine;
 using LiveKit.Internal;
+using LiveKit.Proto;
 
 namespace LiveKit
 {
@@ -13,13 +14,24 @@ namespace LiveKit
     /// </remarks>
     sealed public class MicrophoneSource : RtcAudioSource
     {
+        private const int PrewarmLengthSeconds = 10;
+        private const int PrewarmSampleRate = 44100;
+        private const float PrewarmTimeoutSeconds = 2f;
+
         private readonly GameObject _sourceObject;
         private readonly string _deviceName;
+        private readonly bool _prewarmDefaultMicrophone;
 
         public override event Action<float[], int, int> AudioRead;
 
         private bool _disposed = false;
         private bool _started = false;
+        private bool _isStarting = false;
+        private int _startSequence = 0;
+
+        public bool IsCapturing => _started;
+
+        public bool IsStarting => _isStarting;
 
         /// <summary>
         /// Creates a new microphone source for the given device.
@@ -28,10 +40,17 @@ namespace LiveKit
         /// get the list of available devices.</param>
         /// <param name="sourceObject">The GameObject to attach the AudioSource to. The object must be kept in the scene
         /// for the duration of the source's lifetime.</param>
-        public MicrophoneSource(string deviceName, GameObject sourceObject) : base(2, RtcAudioSourceType.AudioSourceMicrophone)
+        /// <param name="audioSourceOptions">Options applied when constructing the local LiveKit audio source.</param>
+        /// <param name="prewarmDefaultMicrophone">If true, primes Unity microphone capture using the sample path before starting the selected device.</param>
+        public MicrophoneSource(
+            string deviceName,
+            GameObject sourceObject,
+            AudioSourceOptions audioSourceOptions = null,
+            bool prewarmDefaultMicrophone = false) : base(2, RtcAudioSourceType.AudioSourceMicrophone, audioSourceOptions)
         {
             _deviceName = deviceName;
             _sourceObject = sourceObject;
+            _prewarmDefaultMicrophone = prewarmDefaultMicrophone;
         }
 
         /// <summary>
@@ -46,25 +65,26 @@ namespace LiveKit
         /// </remarks>
         public override void Start()
         {
-            base.Start();
-            if (_started) return;
-
+            if (_started || _isStarting)
+                return;
 
             if (!Application.HasUserAuthorization(mode: UserAuthorization.Microphone))
                 throw new InvalidOperationException("Microphone access not authorized");
 
+            base.Start();
             MonoBehaviourContext.OnApplicationPauseEvent += OnApplicationPause;
-            MonoBehaviourContext.RunCoroutine(StartMicrophone());
-
-            _started = true;
+            _isStarting = true;
+            int startSequence = ++_startSequence;
+            MonoBehaviourContext.RunCoroutine(StartMicrophone(startSequence));
         }
 
-        private IEnumerator StartMicrophone()
+        private IEnumerator StartMicrophone(int startSequence)
         {
             // Validate that the GameObject is still valid before starting
             if (_sourceObject == null)
             {
                 Utils.Error("MicrophoneSource: GameObject is null, cannot start microphone");
+                FinishStartAttempt(startSequence, success: false);
                 yield break;
             }
 
@@ -72,8 +92,15 @@ namespace LiveKit
             if (!Application.HasUserAuthorization(UserAuthorization.Microphone))
             {
                 Utils.Error("MicrophoneSource: Microphone authorization lost");
+                FinishStartAttempt(startSequence, success: false);
                 yield break;
             }
+
+            if (_prewarmDefaultMicrophone)
+                yield return PrewarmMicrophoneCapture();
+
+            if (!IsCurrentStartAttempt(startSequence))
+                yield break;
 
             AudioClip clip = null;
             try
@@ -88,12 +115,20 @@ namespace LiveKit
             catch (Exception e)
             {
                 Utils.Error($"MicrophoneSource: Exception starting microphone: {e.Message}");
+                FinishStartAttempt(startSequence, success: false);
                 yield break;
             }
 
             if (clip == null)
             {
                 Utils.Error("MicrophoneSource: Microphone.Start returned null, audio session may not be ready");
+                FinishStartAttempt(startSequence, success: false);
+                yield break;
+            }
+
+            if (!IsCurrentStartAttempt(startSequence))
+            {
+                CleanupAbandonedStartAttempt();
                 yield break;
             }
 
@@ -127,16 +162,73 @@ namespace LiveKit
             {
                 yield return new WaitForSeconds(0.05f);
                 elapsed += 0.05f;
+
+                if (!IsCurrentStartAttempt(startSequence))
+                {
+                    CleanupAbandonedStartAttempt();
+                    yield break;
+                }
             }
 
             if (Microphone.GetPosition(_deviceName) <= 0)
             {
                 Utils.Error($"MicrophoneSource: Microphone did not start producing data after {timeout}s");
+                CleanupAbandonedStartAttempt();
+                FinishStartAttempt(startSequence, success: false);
+                yield break;
+            }
+
+            if (!IsCurrentStartAttempt(startSequence))
+            {
+                CleanupAbandonedStartAttempt();
                 yield break;
             }
 
             source.Play();
+            FinishStartAttempt(startSequence, success: true);
             Utils.Debug($"MicrophoneSource device='{_deviceName}' started successfully");
+        }
+
+        private IEnumerator PrewarmMicrophoneCapture()
+        {
+            Utils.Debug($"MicrophoneSource: prewarming default microphone length={PrewarmLengthSeconds}s sampleRate={PrewarmSampleRate}");
+
+            AudioClip warmupClip = null;
+            try
+            {
+                warmupClip = Microphone.Start(
+                    null,
+                    loop: true,
+                    lengthSec: PrewarmLengthSeconds,
+                    frequency: PrewarmSampleRate
+                );
+            }
+            catch (Exception e)
+            {
+                Utils.Warning($"MicrophoneSource: prewarm start failed: {e.Message}");
+                yield break;
+            }
+
+            if (warmupClip == null)
+            {
+                Utils.Warning("MicrophoneSource: prewarm Microphone.Start returned null");
+                yield break;
+            }
+
+            float elapsed = 0f;
+            while (Microphone.GetPosition(null) <= 0 && elapsed < PrewarmTimeoutSeconds)
+            {
+                yield return new WaitForSeconds(0.05f);
+                elapsed += 0.05f;
+            }
+
+            if (Microphone.GetPosition(null) <= 0)
+                Utils.Warning($"MicrophoneSource: prewarm microphone did not start within {PrewarmTimeoutSeconds}s");
+            else
+                Utils.Debug("MicrophoneSource: prewarm microphone ready");
+
+            if (Microphone.IsRecording(null))
+                Microphone.End(null);
         }
 
         /// <summary>
@@ -144,10 +236,15 @@ namespace LiveKit
         /// </summary>
         public override void Stop()
         {
+            if (!_started && !_isStarting)
+                return;
+
             base.Stop();
+            _startSequence++;
+            _isStarting = false;
+            _started = false;
             MonoBehaviourContext.RunCoroutine(StopMicrophone());
             MonoBehaviourContext.OnApplicationPauseEvent -= OnApplicationPause;
-            _started = false;
         }
 
         private IEnumerator StopMicrophone()
@@ -199,17 +296,26 @@ namespace LiveKit
 
         private IEnumerator RestartMicrophone()
         {
+            if (_isStarting)
+                yield break;
+
+            _isStarting = true;
+            int startSequence = ++_startSequence;
+
             yield return StopMicrophone();
 
             // Wait for iOS audio session to be ready before attempting to restart.
             // On iOS, after app resumes from background, the audio session needs time to
             // recover from interruption. Poll for readiness instead of using arbitrary delay.
-            yield return WaitForMicrophoneReady();
+            yield return WaitForMicrophoneReady(startSequence);
 
-            yield return StartMicrophone();
+            if (!IsCurrentStartAttempt(startSequence))
+                yield break;
+
+            yield return StartMicrophone(startSequence);
         }
 
-        private IEnumerator WaitForMicrophoneReady()
+        private IEnumerator WaitForMicrophoneReady(int startSequence)
         {
             // Wait for microphone devices to become available again after iOS audio session interruption.
             // This is more reliable than a fixed delay because we wait for actual system readiness.
@@ -222,11 +328,15 @@ namespace LiveKit
             {
                 yield return new WaitForSeconds(0.05f);
                 elapsed += 0.05f;
+
+                if (!IsCurrentStartAttempt(startSequence))
+                    yield break;
             }
 
             if (Microphone.devices.Length == 0)
             {
                 Utils.Error($"MicrophoneSource: Microphone devices not available after {timeout}s timeout");
+                FinishStartAttempt(startSequence, success: false);
                 yield break;
             }
 
@@ -244,6 +354,43 @@ namespace LiveKit
         ~MicrophoneSource()
         {
             Dispose(false);
+        }
+
+        private bool IsCurrentStartAttempt(int startSequence)
+        {
+            return _isStarting && startSequence == _startSequence;
+        }
+
+        private void FinishStartAttempt(int startSequence, bool success)
+        {
+            if (startSequence != _startSequence)
+                return;
+
+            _isStarting = false;
+            _started = success;
+
+            if (!success)
+                MonoBehaviourContext.OnApplicationPauseEvent -= OnApplicationPause;
+        }
+
+        private void CleanupAbandonedStartAttempt()
+        {
+            if (Microphone.IsRecording(_deviceName))
+                Microphone.End(_deviceName);
+
+            if (_sourceObject == null)
+                return;
+
+            var probe = _sourceObject.GetComponent<AudioProbe>();
+            if (probe != null)
+            {
+                probe.AudioRead -= OnAudioRead;
+                UnityEngine.Object.Destroy(probe);
+            }
+
+            var source = _sourceObject.GetComponent<AudioSource>();
+            if (source != null)
+                UnityEngine.Object.Destroy(source);
         }
     }
 }
