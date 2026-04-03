@@ -83,7 +83,10 @@ namespace LiveKit
         private bool _disposed = false;
         private int _audioReadCount = 0;
 
-        protected RtcAudioSource(int channels = 2, RtcAudioSourceType audioSourceType = RtcAudioSourceType.AudioSourceCustom)
+        protected RtcAudioSource(
+            int channels = 2,
+            RtcAudioSourceType audioSourceType = RtcAudioSourceType.AudioSourceCustom,
+            AudioSourceOptions audioSourceOptions = null)
         {
             _sourceType = audioSourceType;
             _expectedChannels = (uint)channels;
@@ -99,14 +102,19 @@ namespace LiveKit
             UnityEngine.Debug.Log($"NewAudioSource: {newAudioSource.NumChannels} {newAudioSource.SampleRate}");
 
             newAudioSource.Options = request.TempResource<AudioSourceOptions>();
-            newAudioSource.Options.EchoCancellation = true;
-            newAudioSource.Options.AutoGainControl = true;
-            newAudioSource.Options.NoiseSuppression = true;
+            ApplyAudioSourceOptions(newAudioSource.Options, audioSourceOptions);
             using var response = request.Send();
             FfiResponse res = response;
             _info = res.NewAudioSource.Source.Info;
             Handle = FfiHandle.FromOwnedHandle(res.NewAudioSource.Source.Handle);
             Utils.Debug($"{DebugTag} created handle={Handle.DangerousGetHandle()} expectedRate={_expectedSampleRate} expectedChannels={_expectedChannels} sourceType={_sourceType}");
+        }
+
+        private static void ApplyAudioSourceOptions(AudioSourceOptions target, AudioSourceOptions source)
+        {
+            target.EchoCancellation = source?.EchoCancellation ?? true;
+            target.AutoGainControl = source?.AutoGainControl ?? true;
+            target.NoiseSuppression = source?.NoiseSuppression ?? true;
         }
 
         /// <summary>

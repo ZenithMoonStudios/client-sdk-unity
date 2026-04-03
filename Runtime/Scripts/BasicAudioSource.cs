@@ -1,5 +1,6 @@
 using System;
 using UnityEngine;
+using LiveKit.Proto;
 
 namespace LiveKit
 {
@@ -21,7 +22,12 @@ namespace LiveKit
         /// <param name="source">The <see cref="AudioSource"/> to capture from.</param>
         /// <param name="channels">The number of channels to capture.</param>
         /// <param name="sourceType">The type of audio source.</param>
-        public BasicAudioSource(AudioSource source, int channels = 2, RtcAudioSourceType sourceType = RtcAudioSourceType.AudioSourceCustom) : base(channels, sourceType)
+        /// <param name="audioSourceOptions">Options applied when constructing the local LiveKit audio source.</param>
+        public BasicAudioSource(
+            AudioSource source,
+            int channels = 2,
+            RtcAudioSourceType sourceType = RtcAudioSourceType.AudioSourceCustom,
+            AudioSourceOptions audioSourceOptions = null) : base(channels, sourceType, audioSourceOptions)
         {
             _source = source;
         }
