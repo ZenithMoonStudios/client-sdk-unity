@@ -40,6 +40,7 @@ ExportedObj/
 *.csproj
 *.unityproj
 *.sln
+*.slnx
 *.suo
 *.tmp
 *.user
@@ -92,3 +93,13 @@ downloads~
 # Temp generated SDK version file
 **/LiveKitSdkVersionInfo.txt
 **/LiveKitSdkVersionInfo.txt.meta
+
+# AI coding
+.claude
+
+# Local dev setup
+**/MyTokenSourceConfigs
+**/MyTokenSourceConfigs.meta
+
+# Temp logs
+Logs~

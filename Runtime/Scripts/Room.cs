@@ -393,7 +393,7 @@ namespace LiveKit
                         }
                         else
                         {
-                            Utils.Debug("Unable to find local track after unpublish: " + e.LocalTrackPublished.TrackSid);
+                            Utils.Debug("Unable to find local track after unpublish: " + e.LocalTrackUnpublished.PublicationSid);
                         }
                     }
                     break;
@@ -477,14 +477,22 @@ namespace LiveKit
                     }
                     break;
                 case RoomEvent.MessageOneofCase.ByteStreamOpened:
-                    var byteReader = new ByteStreamReader(e.ByteStreamOpened.Reader);
-                    _streamHandlers.Dispatch(byteReader, e.ByteStreamOpened.ParticipantIdentity);
-                    // TODO: Immediately dispose unhandled stream reader
+                    {
+                        var byteReader = new ByteStreamReader(e.ByteStreamOpened.Reader);
+                        if (!_streamHandlers.Dispatch(byteReader, e.ByteStreamOpened.ParticipantIdentity))
+                        {
+                            byteReader.Dispose();
+                        }
+                    }
                     break;
                 case RoomEvent.MessageOneofCase.TextStreamOpened:
-                    var textReader = new TextStreamReader(e.TextStreamOpened.Reader);
-                    _streamHandlers.Dispatch(textReader, e.TextStreamOpened.ParticipantIdentity);
-                    // TODO: Immediately dispose unhandled stream reader
+                    {
+                        var textReader = new TextStreamReader(e.TextStreamOpened.Reader);
+                        if (!_streamHandlers.Dispatch(textReader, e.TextStreamOpened.ParticipantIdentity))
+                        {
+                            textReader.Dispose();
+                        }
+                    }
                     break;
                 case RoomEvent.MessageOneofCase.ConnectionStateChanged:
                     ConnectionState = e.ConnectionStateChanged.State;
@@ -557,6 +565,7 @@ namespace LiveKit
         private void OnDisconnect()
         {
             FfiClient.Instance.RoomEventReceived -= OnEventReceived;
+            FfiClient.Instance.RpcMethodInvocationReceived -= OnRpcMethodInvocationReceived;
         }
 
         internal RemoteParticipant CreateRemoteParticipantWithTracks(ConnectCallback.Types.ParticipantWithTracks item)
