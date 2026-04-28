@@ -598,6 +598,8 @@ namespace LiveKit
         private Dictionary<string, TrackPublication> _internalTracks;
         private ILocalTrack _localTrack;
 
+        public string Error { get; private set; }
+
         internal PublishTrackInstruction(ulong asyncId, ILocalTrack localTrack, Dictionary<string, TrackPublication> internalTracks)
         {
             _asyncId = asyncId;
@@ -614,18 +616,42 @@ namespace LiveKit
             if (e.AsyncId != _asyncId)
                 return;
 
-            IsError = !string.IsNullOrEmpty(e.Error);
+            Error = e.HasError ? e.Error : null;
+
+            if (e.MessageCase != PublishTrackCallback.MessageOneofCase.Publication
+                || e.Publication?.Info == null)
+            {
+                if (string.IsNullOrEmpty(Error))
+                {
+                    Error = $"Publish track failed: callback returned {e.MessageCase} without publication details.";
+                }
+
+                IsError = true;
+                IsDone = true;
+                return;
+            }
+
+            IsError = false;
             IsDone = true;
+
             var publication = new LocalTrackPublication(e.Publication.Info);
             publication.UpdateTrack(_localTrack as Track);
-            _localTrack.UpdateSid(publication.Sid);
-            _internalTracks.Add(e.Publication.Info.Sid, publication);
+            _localTrack?.UpdateSid(publication.Sid);
+            _internalTracks[publication.Sid] = publication;
         }
 
         void OnCanceled()
         {
+            Error = "Publish track request was canceled before completion.";
             IsError = true;
             IsDone = true;
+        }
+
+        public override string ToString()
+        {
+            return IsError && !string.IsNullOrEmpty(Error)
+                ? $"{GetType().FullName}: {Error}"
+                : base.ToString();
         }
     }
 
